@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from tests.conftest import NEEDS_PILLOW
 from typer.testing import CliRunner
 
 from leibniz import db
@@ -219,6 +220,7 @@ def test_geometry_helpers() -> None:
     )
 
 
+@NEEDS_PILLOW
 def test_match_judge_render_and_sheet(tmp_path: Path) -> None:
     store, dest, images = _seed(tmp_path)
     from leibniz.align.audit_reach import open_readonly
@@ -360,6 +362,7 @@ def test_fetch_listing_and_noisy_with_mock_transport(tmp_path: Path) -> None:
     )  # resumable
 
 
+@NEEDS_PILLOW
 def test_vi4_cli_round_trip(tmp_path: Path) -> None:
     store, dest, images = _seed(tmp_path)
     reports = tmp_path / "reports"
@@ -420,6 +423,7 @@ def test_vi4_cli_round_trip(tmp_path: Path) -> None:
     assert (dest / "philiumm-disagreements.html").exists()
 
 
+@NEEDS_PILLOW
 def test_opening_registered_twice_is_one_scan(tmp_path: Path) -> None:
     """The store holds the sheet scan once per folio label (Open Q #19): their opening
     image has that scan's size, so one page carries every line of both folios."""
