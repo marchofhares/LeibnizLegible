@@ -1624,14 +1624,30 @@ def page_lines(
         Path("data/gt/philiumm-val-pages"), "--val-pages", help="page-fetch's directory."
     ),
     out: Path = typer.Option(
-        Path("data/bench/page-llm/val-lines"), "--out", help="Kraken image + .gt.txt pairs."
+        Path("data/bench/page-lines/val-lines-kraken"),
+        "--out",
+        help="Kraken image + .gt.txt pairs (outside page-read's readings folder).",
+    ),
+    extract: str = typer.Option(
+        "kraken",
+        "--extract",
+        help="kraken: kraken's own extraction from the XML (needs kraken, .venv-k1) | "
+        "audit: the audit's masked crop (LT1's cut).",
     ),
 ) -> None:
     """Cut the val pages' lines for the kraken model (then `bench run OUT --engine kraken`)."""
     from leibniz.htr import pagescore as S
 
-    n = S.cut_page_lines(val_pages, out, log=lambda m: console.print(f"  {m}"))
-    console.print(f"[bold]page-lines[/bold] {n} lines written to {out}")
+    if extract not in S.EXTRACTIONS:
+        raise typer.BadParameter(f"--extract must be one of {', '.join(S.EXTRACTIONS)}")
+    if extract == "kraken" and S.kraken_crop is S.KRAKEN_CROP:
+        try:
+            import kraken  # noqa: F401
+        except ImportError:
+            console.print("[red]--extract kraken needs kraken: run it in .venv-k1.[/red]")
+            raise typer.Exit(code=1) from None
+    n = S.cut_page_lines(val_pages, out, extract=extract, log=lambda m: console.print(f"  {m}"))
+    console.print(f"[bold]page-lines[/bold] {n} lines written to {out} ({extract} extraction)")
 
 
 @app.command("page-score")
@@ -1652,7 +1668,29 @@ def page_score(
         Path("data/gt/philiumm-val-pages"), "--val-pages", help="The val pages' XML."
     ),
     kraken_lines: Path | None = typer.Option(
-        None, "--kraken-lines", help="A `bench run --out` dump of page-lines' crops."
+        None,
+        "--kraken-lines",
+        help="A `bench run --out` dump of `page-lines --extract kraken`'s lines.",
+    ),
+    kraken_audit_lines: Path | None = typer.Option(
+        None,
+        "--kraken-audit-lines",
+        help="A `bench run --out` dump of `page-lines --extract audit`'s crops (a second row).",
+    ),
+    site: bool = typer.Option(
+        False,
+        "--site",
+        help="PHILIUMM: also score the store's current lines end to end (needs --db).",
+    ),
+    heldout: Path = typer.Option(
+        Path("reports/philiumm/heldout_pages.csv"),
+        "--heldout",
+        help="PHILIUMM --site: the scans' store pages (P1's census).",
+    ),
+    twins_file: Path | None = typer.Option(
+        None,
+        "--twins",
+        help="PHILIUMM --site: the site's twins file (default: found in the store).",
     ),
     db_path: str = typer.Option(
         "data/inventory.sqlite", "--db", help="Pool: the store (read-only)."
@@ -1691,7 +1729,12 @@ def page_score(
         names = [m.strip() for m in models.split(",") if m.strip()]
         files = [R.readings_path(readings, m) for m in names]
     else:
-        files = sorted(Path(readings).glob("*.jsonl"))
+        files = []
+        for f in sorted(Path(readings).glob("*.jsonl")):
+            if R.is_readings_file(f):
+                files.append(f)
+            else:
+                console.print(f"  skipped {f.name}: no page_id (not page readings)")
     model_readings: dict = {}
     for f in files:
         rd = R.load_readings(f)
@@ -1717,13 +1760,53 @@ def page_score(
             console.print(f"[red]No PAGE XML for the list's pages under {val_pages}.[/red]")
             raise typer.Exit(code=1)
         hyps = S.read_line_dump(kraken_lines) if kraken_lines else None
+        audit = S.read_line_dump(kraken_audit_lines) if kraken_audit_lines else None
         sf.philiumm = S.score_philiumm(
             refs,
             model_readings,
             missing=missing,
             kraken_hyps=hyps,
             kraken_dump=str(kraken_lines) if kraken_lines else "",
+            kraken_name="philiumm-kraken (kraken's line extraction)",
+            kraken_audit_hyps=audit,
+            kraken_audit_dump=str(kraken_audit_lines) if kraken_audit_lines else "",
         )
+        if site:
+            from leibniz.align.audit_reach import open_readonly
+            from leibniz.images.twins import TwinIndex
+
+            whole, missing_xml = S.scan_refs(rows, val_pages)
+            stems = sorted({r.stem for r in whole.values()})
+            conn = open_readonly(db_path)
+            try:
+                scans, absent = S.site_scan_lines(
+                    conn,
+                    R.read_heldout(heldout),
+                    stems,
+                    twins=TwinIndex.load(twins_file) if twins_file else None,
+                )
+            finally:
+                conn.close()
+            sf.philiumm["end_to_end"] = S.score_end_to_end(
+                whole, scans, absent=absent, missing=missing_xml, kraken_hyps=hyps
+            )
+            e2e = sf.philiumm["end_to_end"]
+            console.print(
+                f"  end to end: {e2e['held']} of {e2e['scans']} scans in the store"
+                + (f"; not held: {', '.join(e2e['not_held'])}" if e2e["not_held"] else "")
+            )
+            for reader, pols in e2e["aggregate"].items():
+                h = pols[S.HEADLINE_POLICY]["charged"]
+                console.print(
+                    f"  [bold]{reader}[/bold]: {_fmt(h['cer'])} ({_fmt(h['cer_lo'])}–"
+                    f"{_fmt(h['cer_hi'])}) on {h['pages']} scans"
+                )
+            ln = e2e["lines"]
+            console.print(
+                f"  lines: {ln['ref_lines']} reference, {ln['store_lines']} in the store; "
+                f"{ln['store_only']} the store has and the reference lacks, "
+                f"{ln['ref_only']} the reverse"
+            )
         for reader, pols in sf.philiumm["aggregate"].items():
             h = pols[S.HEADLINE_POLICY]
             console.print(
