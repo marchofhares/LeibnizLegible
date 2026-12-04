@@ -1,0 +1,49 @@
+# Continuous integration (CI1, 2026-12-04): lint, style and the offline test suite
+# on every pull request and on every push to main. The tests need no network, no
+# store and no secret; nothing under data/ is cached. The STATUS.md budget test
+# (tests/test_status_budget.py) runs with the suite.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: lint and tests (web + gt + release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: astral-sh/setup-uv@v6.4.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --extra web --extra gt --extra release
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync python -m pytest -q
+
+  # The README's "install everything" is `uv sync` without extras. The tests that need
+  # Pillow (the gt extra) skip there; this job keeps those skips honest and runs the rest.
+  plain:
+    name: tests (no extras)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: astral-sh/setup-uv@v6.4.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked
+      - run: uv run --no-sync python -m pytest -q
