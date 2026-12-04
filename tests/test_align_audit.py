@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+from tests.conftest import NEEDS_PILLOW
 from typer.testing import CliRunner
 
 from leibniz import db
@@ -95,6 +96,7 @@ def test_crop_box_pads_and_clamps() -> None:
     assert audit.crop_box(None, None, width=10, height=10) is None
 
 
+@NEEDS_PILLOW
 def test_build_sheet_with_crops(tmp_path: Path) -> None:
     db_path, images = tmp_path / "inv.sqlite", tmp_path / "images"
     _seed(db_path, images)
@@ -160,6 +162,7 @@ def test_score_verdicts_weighted_and_rendered() -> None:
     assert "FAIL" in md and "| fair_copy | 10 | 10 |" in md and "heavy_revision" in md
 
 
+@NEEDS_PILLOW
 def test_audit_cli_roundtrip(tmp_path: Path) -> None:
     db_path, images = tmp_path / "inv.sqlite", tmp_path / "images"
     _seed(db_path, images)
@@ -272,6 +275,7 @@ def _verdict_file(
     return path
 
 
+@NEEDS_PILLOW
 def test_audit_score_without_the_store(tmp_path: Path) -> None:
     """A machine without the store passes the mint's stratum counts on the command line."""
     db_path, images = tmp_path / "inv.sqlite", tmp_path / "images"
@@ -380,6 +384,7 @@ def test_verdict_agreement_matrix() -> None:
     )
 
 
+@NEEDS_PILLOW
 def test_sample_lines_leaves_reader_rows_out_unless_asked(tmp_path: Path) -> None:
     from leibniz.align.audit import render_sheet, sample_lines
 

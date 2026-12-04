@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,14 @@ PACK_FIXTURES = Path(__file__).parent / "fixtures" / "pack"
 K2_READER_SOURCE = (
     "AA IV,3 N.41 (§70-expired AA reading text; channel {channel}; reader "
     "trocr-kurrent-xvi-xvii; katalog k-4101)"
+)
+
+# The tests that draw or read an image need Pillow, which comes with the `gt` extra.
+# Without it they skip (CI1, 2026-12-04); CI's second job runs the suite without the
+# extras, so that every skip of this kind is seen there and the rest still runs.
+NEEDS_PILLOW = pytest.mark.skipif(
+    importlib.util.find_spec("PIL") is None,
+    reason="needs Pillow, the gt extra: uv sync --extra gt",
 )
 
 

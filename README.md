@@ -1,5 +1,7 @@
 # Leibniz Legible
 
+[![CI](https://github.com/marchofhares/LeibnizLegible/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/marchofhares/LeibnizLegible/actions/workflows/ci.yml)
+
 **Live at https://leibnizlegible.com (since 2026-09-21).**
 
 An open **access layer** for the digitized Leibniz Nachlass — every one of the
@@ -47,6 +49,12 @@ uv run ruff check .        # lint
 uv run ruff format --check . # style
 uv run pytest              # tests (all offline)
 ```
+
+CI (`.github/workflows/ci.yml`) runs the lint, the style check and the offline
+suite on every pull request and every push to main, once with the `web`, `gt`
+and `release` extras and once without any extra. Without the `gt` extra the
+tests that need Pillow skip and name the extra; a pull request is merged only
+when both jobs are green.
 
 ### Harvest (Phase A1)
 
