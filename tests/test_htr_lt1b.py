@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.conftest import NEEDS_PILLOW
 from typer.testing import CliRunner
 
 from leibniz import db
@@ -69,6 +70,7 @@ def _rows() -> list[R.PageRow]:
 # --------------------------------------------------------------------------- #
 
 
+@NEEDS_PILLOW
 def test_cut_page_lines_through_the_kraken_extraction_keeps_ids_paired(tmp_path: Path) -> None:
     d = _val(tmp_path)
     seen: list[tuple[str, int]] = []
@@ -87,6 +89,7 @@ def test_cut_page_lines_through_the_kraken_extraction_keeps_ids_paired(tmp_path:
         S.cut_page_lines(d, out, extract="masked")
 
 
+@NEEDS_PILLOW
 def test_page_lines_cli_names_the_extraction(tmp_path: Path, monkeypatch) -> None:
     from leibniz.htr.cli import app
 
