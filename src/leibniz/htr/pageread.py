@@ -562,6 +562,20 @@ def load_readings(path: Path | str) -> dict[tuple[str, str], dict]:
     return out
 
 
+def is_readings_file(path: Path | str) -> bool:
+    """Whether a JSONL file holds page readings: its first row carries ``page_id`` (a
+    ``bench run`` line dump, left in the readings folder, does not)."""
+    try:
+        with Path(path).open(encoding="utf-8") as fh:
+            for raw in fh:
+                if raw.strip():
+                    row = json.loads(raw)
+                    return isinstance(row, dict) and "page_id" in row
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def page_texts(readings: Mapping[tuple[str, str], Mapping]) -> dict[str, str]:
     """``{page_id: text}`` of a model's readings, the columns of a page joined in order
     (left, then right), a page that did not read (status not ``ok``) as the empty string."""
@@ -918,6 +932,7 @@ __all__ = [
     "hand_class",
     "image_url",
     "is_opening",
+    "is_readings_file",
     "load_readings",
     "page_texts",
     "philiumm_rows",

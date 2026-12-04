@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,20 @@ PACK_FIXTURES = Path(__file__).parent / "fixtures" / "pack"
 K2_READER_SOURCE = (
     "AA IV,3 N.41 (§70-expired AA reading text; channel {channel}; reader "
     "trocr-kurrent-xvi-xvii; katalog k-4101)"
+)
+
+# The CLI's error text is asserted on as plain text. Typer forces terminal styling when
+# GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set, and the escape codes then split the
+# option names the tests look for (CI's first run, 2026-12-04: three tests failed on
+# GitHub that pass at a desk). A dumb terminal gets no codes, here and there alike.
+os.environ["TERM"] = "dumb"
+
+# The tests that draw or read an image need Pillow, which comes with the `gt` extra.
+# Without it they skip (CI1, 2026-12-04); CI's second job runs the suite without the
+# extras, so that every skip of this kind is seen there and the rest still runs.
+NEEDS_PILLOW = pytest.mark.skipif(
+    importlib.util.find_spec("PIL") is None,
+    reason="needs Pillow, the gt extra: uv sync --extra gt",
 )
 
 

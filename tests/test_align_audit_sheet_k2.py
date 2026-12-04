@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
-from tests.conftest import K2_READER_SOURCE, PACK_FIXTURES, W3, W4
+from tests.conftest import K2_READER_SOURCE, NEEDS_PILLOW, PACK_FIXTURES, W3, W4
 from typer.testing import CliRunner
 
 from leibniz import db
@@ -23,6 +23,9 @@ from leibniz.images.fetch import cache_relpath
 runner = CliRunner()
 READER = "trocr-kurrent-xvi-xvii"
 P1, P2, Q1 = f"{W3}:0001", f"{W3}:0002", f"{W4}:0001"
+# Every test here draws the sheet from cached page images: all need Pillow.
+pytestmark = NEEDS_PILLOW
+
 JPEG, PNG = "data:image/jpeg;base64,", "data:image/png;base64,"
 
 

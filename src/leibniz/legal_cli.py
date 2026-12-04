@@ -2,7 +2,9 @@
 
 ``licences`` prints the third-party licence registry, ``outputs`` the table of
 this project's own outputs with the licence each carries and why, ``volumes``
-the §70/§71 expiry registry. The data lives in :mod:`leibniz.legal`; this
+the §70/§71 expiry registry; ``first-prints`` counts, from the store read-only,
+the records whose Academy volume is still inside its 25 years and whose
+``drucke`` names no older print (Phase F71). The data lives in :mod:`leibniz.legal`; this
 module only renders it (``--format tsv`` and ``json`` for machines).
 """
 
@@ -10,15 +12,18 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from leibniz import legal
+from leibniz.db import DEFAULT_DB_PATH
 
 app = typer.Typer(
-    help="The legal registries: third-party licences, this project's outputs, the §70 volumes.",
+    help="The legal registries: third-party licences, this project's outputs, the §70 volumes, "
+    "the recent first prints.",
     no_args_is_help=True,
 )
 console = Console()
@@ -122,6 +127,49 @@ def volumes(
         fmt,
         f"AA reading text, §70/§71 expiry as of {when.isoformat()}",
     )
+
+
+@app.command("first-prints")
+def first_prints(
+    db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db", help="The store (opened read-only)."),
+    today: str = typer.Option(
+        "", "--today", help="ISO date to count at (default: today); the registry's rule."
+    ),
+    out: Path = typer.Option(
+        Path("reports/legal/first-prints.md"), "--out", help="The report (Markdown)."
+    ),
+    candidates_csv: Path | None = typer.Option(
+        None,
+        "--candidates-csv",
+        help="Also write the page ids of the class-c works here (e.g. "
+        "data/legal/first-prints-candidates.csv).",
+    ),
+) -> None:
+    """Count the records whose Academy volume is younger than 25 years and whose
+    `drucke` names no older print (Phase F71). Counts; decides nothing."""
+    from leibniz import legal_firstprints as F
+    from leibniz.align.audit_reach import open_readonly
+
+    when = date.fromisoformat(today) if today else date.today()
+    if not Path(db_path).exists():
+        raise typer.BadParameter(f"store not found at {db_path}; pass --db")
+    conn = open_readonly(db_path)
+    try:
+        cen = F.census(conn, when, store=str(db_path))
+        rows = F.candidate_pages(conn, cen) if candidates_csv else []
+    finally:
+        conn.close()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        F.render_report(cen, str(candidates_csv) if candidates_csv else None) + "\n",
+        encoding="utf-8",
+    )
+    for line in F.summary_lines(cen):
+        typer.echo(line)
+    typer.echo(f"wrote {out}")
+    if candidates_csv:
+        F.write_candidates_csv(rows, candidates_csv)
+        typer.echo(f"wrote {candidates_csv} ({len(rows):,} pages)")
 
 
 __all__ = ["app"]

@@ -1,5 +1,7 @@
 # Frontier vision models on whole pages, against the project's readers (LT1)
 
+**Which number is which.** B1's 7.95 % (reports/philiumm-repro.md) is a *line-image* figure: the PHILIUMM kraken model on the dataset's own line images of its 1,878 validation lines, not a page figure. Every number in the PHILIUMM table below is a page CER on the dataset's 27 validation scans: the page models read the whole scan; the kraken rows read the reference lines, cut from the scan through kraken's own line extraction (the path the dataset's line images came from) or through the audit's masked crop, and joined per page; and the end-to-end rows (the section *The site's own text*) are what a reader of the site sees — the store's lines, found by the automatic segmentation and read by v1, in the site's order, then the same text scored order-free — so that line extraction and reading order separate from recognition. A row whose inputs are not yet on disk is shown as pending.
+
 Generated 2026-10-30. The fair protocol a colleague proposed, adopted: whole pages, one page a call, the frontier models' answers scored with the same metric and policy as the project's line readers (B1's `philiumm` normalisation, K2b's letter-pool metric), so one number stands against another. The B1 numbers of September used line crops, which favour a line recogniser; this is the page-level test.
 
 ## The protocol
@@ -30,6 +32,7 @@ Page CER: the edit distance between the page's reference and the model's answer,
 | claude-fable-5-1 | **22.5 %** (18.0 %–27.5 %) | **22.5 %** (18.0 %–27.5 %) | 0 of 34 | 22.1 % | 22.5 % | 22.5 % | 19.9 % | 178.0 % |
 | gemini-3.1-pro-preview | **27.2 %** (20.5 %–35.4 %) | **24.5 %** (19.3 %–30.0 %) | 1 of 34 | 26.7 % | 27.2 % | 27.2 % | 18.5 % | 226.5 % |
 | gemini-4-argon | **33.6 %** (20.5 %–51.6 %) | **30.7 %** (19.6 %–49.1 %) | 1 of 34 | 32.9 % | 33.5 % | 33.5 % | 17.0 % | 229.2 % |
+| philiumm-kraken (kraken's line extraction) | pending | | | | | | | |
 
 The PHILIUMM kraken model's row is missing: no line dump of the val pages was given (`bench page-lines`, then `bench run … --engine kraken --out`, then `page-score --kraken-lines`). B1's per-line dump carries parquet row ids, which name no page, so it cannot stand in.
 
@@ -44,6 +47,18 @@ For scale, B1's line-crop numbers (150 lines, zero-shot, September 2026):
 | gpt-5.6-sol | 74.17 % |
 | gpt-5.6-luna | 76.24 % |
 | gpt-5.6-terra | 78.66 % |
+
+## The site's own text, end to end (PHILIUMM's pages)
+
+What a reader of the site sees on these scans: the store's current lines (`latest_lines`, the rule the viewer and the index use — the automatic segmentation, the v1 reading, the site's order), each page joined as the Text block joins it (a line break inside a line a space, the empty lines dropped), a scan's store pages in the order its file name gives the folios (a scan registered twice given once, as the several-page export gives it: a spread by its halves, a fold by its primary). The reference is the scan's whole PAGE XML in document order. Three rows on the same scans: (1) the kraken model on the reference lines (kraken's line extraction, joined per scan); (2) the site end to end by the page CER above; (3) the same text order-free, by K2b's letter-pool metric with the reference line as the unit — each reference line infix-aligned to the scan's recognised text wherever it lies, over the same reference characters. (3) − (1) is line extraction (the segmentation's lines against the reference's, and what the model reads on them); (2) − (3) is reading order. CER pooled over characters, 95 % bootstrap interval over scans (1,000 resamples, seed 12345).
+
+| row | `philiumm` | scans | `lenient` | `strict` | `reading` | per-scan median |
+|---|---:|---:|---:|---:|---:|---:|
+| (1) kraken on the reference lines | pending | | | | | |
+| (2) the site, end to end, its order | pending | | | | | |
+| (3) the site, end to end, order-free | pending | | | | | |
+
+Pending: `bench page-score --set philiumm --site` against the store (read-only) with `--kraken-lines` from `page-lines --extract kraken`.
 
 ## The GWLB letter pool (German, Kurrent)
 
@@ -93,6 +108,16 @@ Each page model's lines and the line reader's lines are aligned to the same refe
 | pool | page:claude-fable-5-1 | k3-trocr | 1,664 | 3,509 | 1,664 | 97 | 175 | 266 | 1,126 | 849 | 1,068 | 2,119 | 274 | 24 | 24 | 2.20 | 0.98 |
 | pool | page:gemini-3.1-pro-preview | k3-trocr | 1,664 | 3,394 | 1,664 | 76 | 134 | 287 | 1,167 | 779 | 1,068 | 2,073 | 343 | 24 | 24 | 2.12 | 0.98 |
 | pool | page:gemini-4-argon | k3-trocr | 1,664 | 3,555 | 1,664 | 72 | 118 | 291 | 1,183 | 828 | 1,068 | 2,205 | 314 | 24 | 24 | 2.28 | 0.98 |
+
+## Reading order: the page models against the segmenter (the pool)
+
+Each page model's lines matched, order-free, to the most similar stored line of the same page (the segmenter's lines in the site's order, with the diff's line reader's text; under 30 % similar, unmatched); then over every two matched lines whether the segmenter's order agrees with the model's. Concordant share: Σ concordant ÷ Σ ordered pairs; Kendall's tau per page, its median; pages read ok only.
+
+| page model | against | pages | model lines | stored lines | matched | concordant share | median tau | pages wholly in order |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| page:claude-fable-5-1 | pending | | | | | | | |
+| page:gemini-3.1-pro-preview | pending | | | | | | | |
+| page:gemini-4-argon | pending | | | | | | | |
 
 ## What this measures, and what it does not
 

@@ -6,6 +6,7 @@ import shutil
 from pathlib import Path
 
 import httpx
+from tests.conftest import NEEDS_PILLOW
 from typer.testing import CliRunner
 
 from leibniz import db
@@ -49,6 +50,7 @@ def _store(tmp_path: Path) -> tuple[Path, Path]:
     return db_path, images
 
 
+@NEEDS_PILLOW
 def test_make_thumbnail_keeps_aspect(tmp_path) -> None:
     out = tmp_path / "t.jpg"
     assert make_thumbnail(FIX, out, width=59) == (59, 75)
@@ -61,6 +63,7 @@ def test_make_thumbnail_keeps_aspect(tmp_path) -> None:
     assert make_thumbnail(FIX, tmp_path / "u.jpg", width=1000) == (118, 150)
 
 
+@NEEDS_PILLOW
 def test_build_thumbnails_is_resumable(tmp_path) -> None:
     db_path, images = _store(tmp_path)
     out = tmp_path / "thumbs"
@@ -106,6 +109,7 @@ def test_check_mirror_reports_missing_and_sizes(tmp_path) -> None:
     conn.close()
 
 
+@NEEDS_PILLOW
 def test_cli_thumbs_and_check_mirror(tmp_path, monkeypatch) -> None:
     db_path, images = _store(tmp_path)
     out = tmp_path / "thumbs"
@@ -221,6 +225,7 @@ def test_preflight_rejects_a_wrong_images_root(tmp_path) -> None:
     conn.close()
 
 
+@NEEDS_PILLOW
 def test_oversize_scans_do_not_warn(tmp_path, recwarn) -> None:
     """The corpus's foldouts exceed Pillow's decompression-bomb threshold.
 

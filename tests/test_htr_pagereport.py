@@ -281,7 +281,8 @@ def test_page_cli_end_to_end_on_fixtures(tmp_path: Path, monkeypatch) -> None:
     # the kraken side: cut the lines, fake a bench run dump, score, report
     lines_dir = tmp_path / "lines"
     res = runner.invoke(
-        bench_cli.app, ["page-lines", "--val-pages", str(val), "--out", str(lines_dir)]
+        bench_cli.app,
+        ["page-lines", "--val-pages", str(val), "--out", str(lines_dir), "--extract", "audit"],
     )
     assert res.exit_code == 0 and "6 lines written" in res.stdout
     dump = tmp_path / "dump.jsonl"
