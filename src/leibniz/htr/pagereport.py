@@ -23,6 +23,22 @@ DEFAULT_REPORT = Path("reports/htr/page-llm.md")
 DEFAULT_SCORES = Path("reports/htr/page-llm.scores.json")
 K2B_EVAL = Path("reports/kurrent/letterpool-eval.json")
 K3_EVAL = Path("reports/kurrent/k3-letterpool/letterpool-eval.json")
+# Which number is which (LT1b): the report's first paragraph, the same with or without
+# the LT1b rows, so a reader of any version knows what the 7.95 % is.
+FIRST_PARAGRAPH = (
+    "**Which number is which.** B1's 7.95 % (reports/philiumm-repro.md) is a *line-image* "
+    "figure: the PHILIUMM kraken model on the dataset's own line images of its 1,878 "
+    "validation lines, not a page figure. Every number in the PHILIUMM table below is a "
+    "page CER on the dataset's 27 validation scans: the page models read the whole scan; "
+    "the kraken rows read the reference lines, cut from the scan through kraken's own "
+    "line extraction (the path the dataset's line images came from) or through the "
+    "audit's masked crop, and joined per page; and the end-to-end rows (the section *The "
+    "site's own text*) are what a reader of the site sees — the store's lines, found by "
+    "the automatic segmentation and read by v1, in the site's order, then the same text "
+    "scored order-free — so that line extraction and reading order separate from "
+    "recognition. A row whose inputs are not yet on disk is shown as pending."
+)
+
 # The LLM rows of B1 (reports/philiumm-repro.md, 150 line crops, zero-shot), as published.
 B1_LLM_ROWS: tuple[tuple[str, str], ...] = (
     ("Kraken (PHILIUMM, fine-tuned)", "8.19 %"),
@@ -87,8 +103,11 @@ def render(scores: Mapping, *, committed: Mapping[str, dict] | None = None) -> s
     out: list[str] = []
     out.append("# Frontier vision models on whole pages, against the project's readers (LT1)")
     out.append("")
+    out.append(FIRST_PARAGRAPH)
+    out.append("")
+    day = str(gen.get("date") or "")[:10] or datetime.now(UTC).date().isoformat()
     out.append(
-        f"Generated {datetime.now(UTC).date().isoformat()}. The fair protocol a colleague "
+        f"Generated {day}. The fair protocol a colleague "
         "proposed, adopted: whole pages, one page a call, the frontier models' answers "
         "scored with the same metric and policy as the project's line readers (B1's "
         "`philiumm` normalisation, K2b's letter-pool metric), so one number stands against "
@@ -194,14 +213,29 @@ def render(scores: Mapping, *, committed: Mapping[str, dict] | None = None) -> s
             f"{_pct((pols.get('reading') or {}).get('charged', {}).get('cer'))} | "
             f"{_pct(ch.get('page_cer_median'))} | {_pct(ch.get('page_cer_max'))} |"
         )
-    out.append("")
     kr = phil.get("kraken") or {}
+    if "covered" not in kr and phil:
+        out.append(f"| philiumm-kraken (kraken's line extraction) | {PENDING} |" + " |" * 7)
+    out.append("")
     if kr:
-        out.append(
-            f"The PHILIUMM kraken model's row is its own line readings of the same lines, joined "
-            f"per page ({_n(kr.get('covered'))} of {_n(phil.get('ref_lines'))} reference lines "
-            f"covered by the dump `{kr.get('dump', '—')}`), scored by the same page metric."
-        )
+        parts = []
+        if "covered" in kr:
+            parts.append(
+                f"The PHILIUMM kraken model's row is its own line readings of the same lines, "
+                f"cut by kraken's own line extraction from the XML's baselines and boundaries "
+                f"(`page-lines --extract kraken`) and joined per page ({_n(kr.get('covered'))} "
+                f"of {_n(phil.get('ref_lines'))} reference lines covered by the dump "
+                f"`{kr.get('dump', '—')}`), scored by the same page metric."
+            )
+        au = kr.get("audit") or {}
+        if au:
+            parts.append(
+                f"The audit-crop row reads the same lines cut by the audit's padded polygon "
+                f"mask (`page-lines --extract audit`, LT1's cut; {_n(au.get('covered'))} lines "
+                f"covered by `{au.get('dump', '—')}`): the model was trained on kraken's "
+                "extraction, so the gap between the two rows is what the crop alone costs it."
+            )
+        out.append(" ".join(parts))
     else:
         out.append(
             "The PHILIUMM kraken model's row is missing: no line dump of the val pages was "
@@ -217,6 +251,7 @@ def render(scores: Mapping, *, committed: Mapping[str, dict] | None = None) -> s
     for name, cer in B1_LLM_ROWS:
         out.append(f"| {name} | {cer} |")
     out.append("")
+    out.extend(_end_to_end(phil))
     # ---- the pool -------------------------------------------------------------- #
     out.append("## The GWLB letter pool (German, Kurrent)")
     out.append("")
@@ -358,6 +393,8 @@ def render(scores: Mapping, *, committed: Mapping[str, dict] | None = None) -> s
             cells += [f"{d['a_length_ratio']:.2f}", f"{d['b_length_ratio']:.2f}"]
             out.append(lead + " | ".join(cells) + " |")
     out.append("")
+    if pool:
+        out.extend(_pool_order(pool))
     # ---- caveats --------------------------------------------------------------- #
     out.append("## What this measures, and what it does not")
     out.append("")
@@ -387,6 +424,144 @@ def render(scores: Mapping, *, committed: Mapping[str, dict] | None = None) -> s
     )
     out.append("")
     return "\n".join(out)
+
+
+PENDING = "pending"
+
+
+def _end_to_end(phil: Mapping) -> list[str]:
+    """The decomposition (LT1b): the reader on the reference lines, the site's text end
+    to end in its order and order-free; pending rows where the block is not scored."""
+    e2e = phil.get("end_to_end") or {}
+    out = ["## The site's own text, end to end (PHILIUMM's pages)", ""]
+    out.append(
+        "What a reader of the site sees on these scans: the store's current lines "
+        "(`latest_lines`, the rule the viewer and the index use — the automatic "
+        "segmentation, the v1 reading, the site's order), each page joined as the Text block "
+        "joins it (a line break inside a line a space, the empty lines dropped), a scan's "
+        "store pages in the order its file name gives the folios (a scan registered twice "
+        "given once, as the several-page export gives it: a spread by its halves, a fold by "
+        "its primary). The reference is the scan's whole PAGE XML in document order. Three "
+        "rows on the same scans: (1) the kraken model on the reference lines (kraken's line "
+        "extraction, joined per scan); (2) the site end to end by the page CER above; (3) the "
+        "same text order-free, by K2b's letter-pool metric with the reference line as the "
+        "unit — each reference line infix-aligned to the scan's recognised text wherever it "
+        "lies, over the same reference characters. (3) − (1) is line extraction (the "
+        "segmentation's lines against the reference's, and what the model reads on them); "
+        "(2) − (3) is reading order. CER pooled over characters, 95 % bootstrap interval over "
+        "scans (1,000 resamples, seed 12345)."
+    )
+    out.append("")
+    out.append("| row | `philiumm` | scans | `lenient` | `strict` | `reading` | per-scan median |")
+    out.append("|---|---:|---:|---:|---:|---:|---:|")
+    agg = e2e.get("aggregate") or {}
+    labels = (
+        ("kraken on the reference lines", "(1) kraken on the reference lines"),
+        ("site, end to end (the site's order)", "(2) the site, end to end, its order"),
+        ("site, end to end (order-free)", "(3) the site, end to end, order-free"),
+    )
+    for key, label in labels:
+        pols = agg.get(key)
+        if not pols:
+            out.append(f"| {label} | {PENDING} |" + " |" * 5)
+            continue
+        ch = (pols.get(HEADLINE_POLICY) or {}).get("charged") or {}
+        out.append(
+            f"| {label} | {_ci(ch)} | {ch.get('pages', 0)} | "
+            f"{_pct((pols.get('lenient') or {}).get('charged', {}).get('cer'))} | "
+            f"{_pct((pols.get('strict') or {}).get('charged', {}).get('cer'))} | "
+            f"{_pct((pols.get('reading') or {}).get('charged', {}).get('cer'))} | "
+            f"{_pct(ch.get('page_cer_median'))} |"
+        )
+    out.append("")
+    if not e2e:
+        out.append(
+            "Pending: `bench page-score --set philiumm --site` against the store (read-only) "
+            "with `--kraken-lines` from `page-lines --extract kraken`."
+        )
+        out.append("")
+        return out
+
+    def cer(key: str) -> float | None:
+        return (((agg.get(key) or {}).get(HEADLINE_POLICY) or {}).get("charged") or {}).get("cer")
+
+    c1, c2, c3 = (cer(k) for k, _ in labels)
+    diffs = []
+    if c1 is not None and c3 is not None:
+        diffs.append(f"line extraction, (3) − (1): {(c3 - c1) * 100:+.1f} points")
+    if c2 is not None and c3 is not None:
+        diffs.append(f"reading order, (2) − (3): {(c2 - c3) * 100:+.1f} points")
+    if c1 is not None and c2 is not None and c1 > 0:
+        diffs.append(f"end to end over the reference lines, (2) ÷ (1): {c2 / c1:.1f} times")
+    if diffs:
+        out.append("The differences: " + "; ".join(diffs) + ".")
+        out.append("")
+    ra = e2e.get("reference_lines_all") or {}
+    ch = ((ra.get("aggregate") or {}).get(HEADLINE_POLICY) or {}).get("charged") or {}
+    if ch:
+        out.append(f"Row (1) over every scan with a reference ({ch.get('pages', 0)}): {_ci(ch)}.")
+        out.append("")
+    ln = e2e.get("lines") or {}
+    out.append(
+        f"{_n(e2e.get('held'))} of {_n(e2e.get('scans'))} scans are in the store"
+        + (
+            f"; not held, so not in rows (2) and (3): {', '.join(e2e['not_held'])}"
+            if e2e.get("not_held")
+            else ""
+        )
+        + f". Lines: {_n(ln.get('ref_lines'))} in the reference, {_n(ln.get('store_lines'))} "
+        f"in the store; {_n(ln.get('store_only'))} the store has and the reference lacks, "
+        f"{_n(ln.get('ref_only'))} the reference has and the store lacks (order-free: a line "
+        f"counts as found where a line of the other side is at least "
+        f"{ln.get('similarity_floor', 0.3) * 100:.0f} % similar)."
+    )
+    out.append("")
+    out.append(
+        "| scan | store pages | joined | reference characters | (1) | (2) | (3) | reference "
+        "lines | store lines | store only | reference only |"
+    )
+    out.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in e2e.get("pages") or []:
+        out.append(
+            f"| {r['scan']} | {' '.join(r.get('store_pages') or [])} | {r.get('join', '')} | "
+            f"{_n(r.get('ref_chars'))} | {_pct(r.get('cer_ref_lines'))} | "
+            f"{_pct(r.get('cer_site'))} | {_pct(r.get('cer_free'))} | {_n(r.get('ref_lines'))} | "
+            f"{_n(r.get('store_lines'))} | {_n(r.get('store_only'))} | {_n(r.get('ref_only'))} |"
+        )
+    out.append("")
+    return out
+
+
+def _pool_order(pool: Mapping) -> list[str]:
+    """The page models' reading order against the segmenter's on the pool's pages."""
+    out = ["## Reading order: the page models against the segmenter (the pool)", ""]
+    out.append(
+        "Each page model's lines matched, order-free, to the most similar stored line of the "
+        "same page (the segmenter's lines in the site's order, with the diff's line reader's "
+        "text; under 30 % similar, unmatched); then over every two matched lines whether the "
+        "segmenter's order agrees with the model's. Concordant share: Σ concordant ÷ Σ "
+        "ordered pairs; Kendall's tau per page, its median; pages read ok only."
+    )
+    out.append("")
+    out.append(
+        "| page model | against | pages | model lines | stored lines | matched | concordant "
+        "share | median tau | pages wholly in order |"
+    )
+    out.append("|---|---|---:|---:|---:|---:|---:|---:|---:|")
+    rows = pool.get("order") or []
+    if not rows:
+        for m in sorted(pool.get("models") or {}):
+            out.append(f"| page:{m} | {PENDING} |" + " |" * 7)
+    for r in rows:
+        tau = r.get("tau_median")
+        out.append(
+            f"| {r['model']} | {r.get('against', '—')} | {_n(r.get('pages'))} | "
+            f"{_n(r.get('model_lines'))} | {_n(r.get('seg_lines'))} | {_n(r.get('matched'))} | "
+            f"{_pct(r.get('concordant_share'))} | {'—' if tau is None else f'{tau:.2f}'} | "
+            f"{_n(r.get('pages_all_in_order'))} |"
+        )
+    out.append("")
+    return out
 
 
 def _merge_usage(*blocks: Mapping | None) -> dict:

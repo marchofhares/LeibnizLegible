@@ -354,21 +354,78 @@ def line_file_stem(stem: str, index: int) -> str:
     return f"{stem}{LINE_ID_SEP}{index:03d}"
 
 
+EXTRACTIONS = ("audit", "kraken")
+
+
+def audit_crop(im, line: PageLine) -> bytes | None:
+    """The audit's crop: the line's polygon masked on a padded box, no downscaling."""
+    from leibniz.align.audit import CROP_PAD, crop_from_image
+
+    return crop_from_image(
+        im, line.coords, line.baseline or None, pad=CROP_PAD, max_width=None, mask_polygon=True
+    )
+
+
+def kraken_crop(im, line: PageLine) -> bytes | None:  # pragma: no cover - needs kraken
+    """kraken's own line extraction from the XML's baseline and boundary — the path
+    ``ketos compile`` takes from PAGE XML, so the cut the dataset's line images came
+    from: ``extract_polygons`` on a one-line baseline segmentation (one line at a time,
+    so a line kraken refuses is skipped alone and the ids stay paired). Needs kraken
+    (``.venv-k1``); ``None`` where kraken refuses the line."""
+    import io
+
+    from kraken import containers
+    from kraken.lib import segmentation
+
+    seg = containers.Segmentation(
+        type="baselines",
+        imagename="",
+        text_direction="horizontal-lr",
+        script_detection=False,
+        lines=[
+            containers.BaselineLine(
+                id=line.id or f"l{line.index:04d}",
+                baseline=[list(p) for p in line.baseline],
+                boundary=[list(p) for p in line.coords],
+            )
+        ],
+        regions={},
+        line_orders=[],
+    )
+    try:
+        for line_im, _rec in segmentation.extract_polygons(im, seg):
+            buf = io.BytesIO()
+            line_im.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001 — a degenerate line is skipped, not the page
+        return None
+    return None
+
+
+KRAKEN_CROP = kraken_crop  # the real cutter (the CLI checks for kraken only when it is in use)
+
+
 def cut_page_lines(
     pages_dir: Path | str,
     out_dir: Path | str,
     *,
     stems: Iterable[str] | None = None,
+    extract: str = "audit",
+    crop: Callable[[object, PageLine], bytes | None] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> int:
     """Cut every non-empty line of the val pages into Kraken's image + ``.gt.txt`` pair
-    (``<stem>__<index>.png``) through the audit's crop machinery (the polygon masked, no
-    downscaling), so ``bench run OUT_DIR --engine kraken --out DUMP.jsonl`` reads them.
-    Returns the lines written (the pairs already there are kept)."""
+    (``<stem>__<index>.png``), so ``bench run OUT_DIR --engine kraken --out DUMP.jsonl``
+    reads them. ``extract="audit"`` cuts through the audit's crop machinery (the polygon
+    masked, no downscaling: LT1's cut, read at 26.29 %); ``"kraken"`` through kraken's
+    own extraction from the XML's baseline and boundary (:func:`kraken_crop`, a line
+    without a baseline skipped). ``crop`` replaces the cutter (the tests). Returns the
+    lines written (the pairs already there are kept)."""
     from PIL import Image
 
-    from leibniz.align.audit import CROP_PAD, crop_from_image
-
+    if extract not in EXTRACTIONS:
+        raise ValueError(f"extract must be one of {EXTRACTIONS}")
+    cut = crop or (kraken_crop if extract == "kraken" else audit_crop)
     pages_dir, out_dir = Path(pages_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     xmls = sorted(pages_dir.glob("*.xml"))
@@ -383,7 +440,11 @@ def cut_page_lines(
                 log(f"{xml.stem}: no image beside the XML; skipped")
             continue
         doc = parse_page_xml(xml)
-        todo = [ln for ln in doc.lines if ln.text.strip() and ln.coords]
+        todo = [
+            ln
+            for ln in doc.lines
+            if ln.text.strip() and ln.coords and (extract == "audit" or ln.baseline)
+        ]
         if all((out_dir / f"{line_file_stem(xml.stem, ln.index)}.png").exists() for ln in todo):
             continue
         with Image.open(jpg) as im:
@@ -392,14 +453,7 @@ def cut_page_lines(
                 png_path = out_dir / f"{line_file_stem(xml.stem, ln.index)}.png"
                 if png_path.exists():
                     continue
-                png = crop_from_image(
-                    im,
-                    ln.coords,
-                    ln.baseline or None,
-                    pad=CROP_PAD,
-                    max_width=None,
-                    mask_polygon=True,
-                )
+                png = cut(im, ln)
                 if png is None:
                     continue
                 png_path.write_bytes(png)
@@ -645,6 +699,356 @@ def pool_letter_diff(
 
 
 # --------------------------------------------------------------------------- #
+# The site's own text, end to end (LT1b)
+# --------------------------------------------------------------------------- #
+
+SITE_ORDER = "site, end to end (the site's order)"
+SITE_FREE = "site, end to end (order-free)"
+REF_LINES = "kraken on the reference lines"
+MATCH_SIMILARITY = 1.0 - 2 * GAP_COST  # the line diff's pairing floor: under 30 % similar, unpaired
+
+
+def scan_refs(
+    rows: Sequence[PageRow], pages_dir: Path | str
+) -> tuple[dict[tuple[str, str], PageRef], list[str]]:
+    """One reference per scan (``(page_id, "whole")``, every non-empty line in document
+    order, an opening's two columns together) for the list's PHILIUMM rows; the scans
+    whose XML is missing are returned by stem."""
+    refs: dict[tuple[str, str], PageRef] = {}
+    missing: list[str] = []
+    for r in rows:
+        if r.set != "philiumm":
+            continue
+        stem = r.ref or r.page_id.split(":", 1)[-1]
+        xml = Path(pages_dir) / f"{stem}.xml"
+        if not xml.exists():
+            if stem not in missing:
+                missing.append(stem)
+            continue
+        ref = page_ref(stem, xml, page_id=r.page_id, column="whole")
+        refs[ref.key] = ref
+    return refs, missing
+
+
+def text_block_lines(lines: Iterable) -> list[str]:
+    """A page's lines as the site's Text block joins them (``textLines`` in
+    ``web/static/views/page.js``): a line break inside a text becomes a space, each
+    line stripped, the empty ones dropped; one output line per line."""
+    import re
+
+    out: list[str] = []
+    for ln in lines:
+        t = re.sub(r"\s*[\r\n]+\s*", " ", str(ln.text or "")).strip()
+        if t:
+            out.append(t)
+    return out
+
+
+@dataclass(slots=True)
+class SiteScan:
+    """One scan's text as the site shows it: its store pages, the lines joined."""
+
+    stem: str
+    page_ids: list[str]
+    lines: list[str]
+    join: str  # how the pages were joined (one page, two canvases, a spread, a fold)
+
+
+def site_scan_lines(
+    conn,
+    heldout: Mapping[str, Sequence[str]],
+    stems: Iterable[str],
+    *,
+    twins=None,
+) -> tuple[dict[str, SiteScan], list[str]]:
+    """The store's current lines (``latest_lines``: the rule the viewer and the index
+    use) for each scan's store pages (``heldout``: the P1 census, the file's folios in
+    the order its name gives them, the left one first), each page as the site's Text
+    block joins it, the pages concatenated. A scan registered twice is given once, as the
+    several-page export gives it (:mod:`leibniz.images.twins`): a spread's pages by their
+    halves, a fold by its primary only. ``twins`` is a
+    :class:`~leibniz.images.twins.TwinIndex`; ``None`` finds the groups of the works
+    involved in the store, as the index build does. The second value lists the scans
+    the store does not hold (no page in the census, or none in the store)."""
+    from leibniz import db
+    from leibniz.images.twins import find_twins
+    from leibniz.search.documents import latest_lines
+
+    stems = list(stems)
+    if twins is None:
+        works = sorted({pid.rpartition(":")[0] for s in stems for pid in heldout.get(s, ())})
+        twins = find_twins(conn, work_ids=works)
+    out: dict[str, SiteScan] = {}
+    absent: list[str] = []
+    for stem in stems:
+        pids = [pid for pid in heldout.get(stem, ()) if db.get_page(conn, pid) is not None]
+        if not pids:
+            absent.append(stem)
+            continue
+        lines: list[str] = []
+        kinds: list[str] = []
+        for pid in pids:
+            current = [ln for ln in latest_lines(conn, pid) if ln.text]
+            group = twins.get(pid) if twins else None
+            if group is None:
+                lines.extend(text_block_lines(current))
+                kinds.append("page")
+                continue
+            if not group.carries_text(pid):
+                kinds.append("fold (twin)")
+                continue
+            own = [ln for ln, _ in group.own_lines(pid, current, for_index=True)]
+            lines.extend(text_block_lines(own))
+            kinds.append(group.kind)
+        if len(pids) == 1:
+            join = "one page" if kinds[0] == "page" else f"one page ({kinds[0]})"
+        elif all(k == "page" for k in kinds):
+            join = "two canvases, in the file name's order"
+        else:
+            join = " + ".join(kinds)
+        out[stem] = SiteScan(stem, pids, lines, join)
+    return out, absent
+
+
+def order_free_page(
+    ref: PageRef, hyp_lines: Sequence[str], *, model: str, policy: str = HEADLINE_POLICY
+) -> PageScore:
+    """K2b's letter-pool metric with the reference line as the unit: each reference line
+    infix-aligned (:func:`~leibniz.align.letterpool_eval.infix_distance`) to the page's
+    recognised lines joined by spaces, wherever on the page it lies, the text around it
+    free; the edits summed over the page's reference lines and set over the same
+    reference characters as the page CER (the page's lines joined by spaces), so the two
+    numbers subtract. Reading order is not charged; a recognised line no reference line
+    claims costs nothing (the line counts beside it say how many there are)."""
+    fn = POLICIES[policy]
+    text = fn(" ".join(hyp_lines))
+    edits = sum(E.infix_distance(fn(line), text, with_span=False).distance for line in ref.lines)
+    r = fn(" ".join(ref.lines))
+    return PageScore(
+        page_id=ref.page_id,
+        column=ref.column,
+        set="philiumm",
+        model=model,
+        policy=policy,
+        status="ok",
+        ref_chars=len(r),
+        hyp_chars=len(text),
+        edits=edits,
+        n_ref_lines=len(ref.lines),
+        n_hyp_lines=len(hyp_lines),
+    )
+
+
+def best_matches(
+    a_lines: Sequence[str], b_lines: Sequence[str], *, floor: float = MATCH_SIMILARITY
+) -> list[int | None]:
+    """For each line of ``a`` the most similar line of ``b`` (:func:`line_similarity`,
+    the first of equals), ``None`` under ``floor``: order-free, unlike
+    :func:`align_lines`. Two lines whose lengths differ beyond the floor are not compared
+    (their similarity cannot reach it)."""
+    out: list[int | None] = []
+    for a in a_lines:
+        best, best_j = floor, None
+        for j, b in enumerate(b_lines):
+            la, lb = len(a), len(b)
+            if max(la, lb) and min(la, lb) / max(la, lb) < best:
+                continue
+            sim = line_similarity(a, b)
+            if sim >= best and (best_j is None or sim > best):
+                best, best_j = sim, j
+        out.append(best_j)
+    return out
+
+
+def line_counts(
+    ref_lines: Sequence[str], hyp_lines: Sequence[str], *, policy: str = HEADLINE_POLICY
+) -> dict:
+    """The lines the reference has and the recognised lines lack, and the reverse,
+    order-free: a line counts as found where some line of the other side is at least
+    :data:`MATCH_SIMILARITY` similar to it."""
+    fn = POLICIES[policy]
+    ref = [fn(x) for x in ref_lines]
+    hyp = [fn(x) for x in hyp_lines]
+    ref_found = best_matches(ref, hyp)
+    hyp_found = best_matches(hyp, ref)
+    return {
+        "ref_lines": len(ref),
+        "hyp_lines": len(hyp),
+        "ref_only": sum(1 for j in ref_found if j is None),
+        "hyp_only": sum(1 for j in hyp_found if j is None),
+    }
+
+
+def score_end_to_end(
+    refs: Mapping[tuple[str, str], PageRef],
+    site: Mapping[str, SiteScan],
+    *,
+    absent: Sequence[str] = (),
+    missing: Sequence[str] = (),
+    kraken_hyps: Mapping[str, str] | None = None,
+    policies: Iterable[str] = tuple(POLICIES),
+) -> dict:
+    """The decomposition block (LT1b): per scan (``refs`` from :func:`scan_refs`), the
+    PHILIUMM kraken model on the reference lines (from its line dump, when given), the
+    site's text end to end in the site's order (page CER) and order-free
+    (:func:`order_free_page`), pooled over the scans the store holds with the bootstrap
+    over pages; the reference-line row also over every scan with a reference."""
+    pols = list(policies)
+    held = {k: r for k, r in refs.items() if r.stem in site}
+    scores: list[PageScore] = []
+    site_texts = {k: "\n".join(site[r.stem].lines) for k, r in held.items()}
+    scores.extend(score_texts(held, site_texts, SITE_ORDER, policies=pols))
+    for _key, ref in sorted(held.items()):
+        for pol in pols:
+            scores.append(order_free_page(ref, site[ref.stem].lines, model=SITE_FREE, policy=pol))
+    ref_all: dict = {}
+    if kraken_hyps is not None:
+        k_texts, covered = kraken_page_texts(kraken_hyps, refs)
+        k_scores = score_texts(refs, k_texts, REF_LINES, policies=pols)
+        scores.extend(s for s in k_scores if (s.page_id, s.column) in held)
+        ref_all = {
+            "scans": len(refs),
+            "covered": covered,
+            "aggregate": aggregate_pages(k_scores).get(REF_LINES, {}),
+        }
+    per_page: list[dict] = []
+    head = [s for s in scores if s.policy == HEADLINE_POLICY]
+    by_key: dict[tuple[str, str], dict[str, PageScore]] = {}
+    for s in head:
+        by_key.setdefault((s.page_id, s.column), {})[s.model] = s
+    totals = {"ref_lines": 0, "hyp_lines": 0, "ref_only": 0, "hyp_only": 0}
+    for key, ref in sorted(held.items()):
+        sc = site[ref.stem]
+        counts = line_counts(ref.lines, sc.lines)
+        for k in totals:
+            totals[k] += counts[k]
+        row = {
+            "scan": ref.stem,
+            "store_pages": sc.page_ids,
+            "join": sc.join,
+            "ref_chars": by_key[key][SITE_ORDER].ref_chars,
+            "ref_lines": counts["ref_lines"],
+            "store_lines": counts["hyp_lines"],
+            "ref_only": counts["ref_only"],
+            "store_only": counts["hyp_only"],
+        }
+        for name, tag in (
+            (REF_LINES, "cer_ref_lines"),
+            (SITE_ORDER, "cer_site"),
+            (SITE_FREE, "cer_free"),
+        ):
+            s = by_key[key].get(name)
+            row[tag] = round(s.cer, 4) if s is not None else None
+        per_page.append(row)
+    return {
+        "scans": len(refs),
+        "held": len(held),
+        "not_held": sorted(absent),
+        "missing_xml": list(missing),
+        "readers": [REF_LINES, SITE_ORDER, SITE_FREE],
+        "aggregate": aggregate_pages(scores),
+        "reference_lines_all": ref_all,
+        "lines": {
+            "ref_lines": totals["ref_lines"],
+            "store_lines": totals["hyp_lines"],
+            "ref_only": totals["ref_only"],
+            "store_only": totals["hyp_only"],
+            "similarity_floor": MATCH_SIMILARITY,
+        },
+        "pages": per_page,
+    }
+
+
+def order_agreement(model_lines: Sequence[str], seg_lines: Sequence[str]) -> dict:
+    """A page model's reading order against the segmenter's on one page: each of the
+    model's lines matched to its most similar stored line (:func:`best_matches`), then
+    over every two matched lines whether the stored order agrees with the model's
+    (concordant) or not (discordant; ties, two lines matched to one stored line, are
+    neither); Kendall's tau ``(C − D) ÷ (C + D)``."""
+    m = [j for j in best_matches(model_lines, seg_lines) if j is not None]
+    conc = disc = 0
+    for i in range(len(m)):
+        for k in range(i + 1, len(m)):
+            if m[k] > m[i]:
+                conc += 1
+            elif m[k] < m[i]:
+                disc += 1
+    return {
+        "model_lines": len(model_lines),
+        "seg_lines": len(seg_lines),
+        "matched": len(m),
+        "concordant": conc,
+        "discordant": disc,
+        "tau": ((conc - disc) / (conc + disc)) if (conc + disc) else None,
+    }
+
+
+def pool_order(
+    letters: Sequence[E.SetLetter],
+    lines: Mapping[str, Sequence],
+    seg_readings: Mapping[str, object],
+    model_readings: Mapping[str, Mapping[tuple[str, str], Mapping]],
+    *,
+    reader: str = "",
+    policy: str = HEADLINE_POLICY,
+) -> list[dict]:
+    """Per page model, its reading order against the segmenter's on the pool's pages
+    read ok: the stored lines in ``line_seq`` order with ``seg_readings``' texts (the
+    diff's line reader; v1's text where it has none), :func:`order_agreement` per page,
+    pooled (Σ concordant ÷ Σ ordered pairs) and the per-page median of tau."""
+    from leibniz.htr.pageread import failed_pages, page_texts
+
+    fn = POLICIES[policy]
+    seg_by_page: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    for ltr in letters:
+        for ln in lines.get(ltr.letter_id, ()):
+            if ln.line_id in seen:  # a page shared by two letters counts once
+                continue
+            seen.add(ln.line_id)
+            r = seg_readings.get(ln.line_id)
+            text = getattr(r, "text", None) if r is not None else None
+            seg_by_page.setdefault(ln.page_id, []).append(text or ln.v1_text or "")
+    out: list[dict] = []
+    for model, rd in model_readings.items():
+        texts = page_texts(rd)
+        ok = {pid for (pid, _c) in rd} - failed_pages(rd)
+        pages = []
+        for pid in sorted(ok):
+            seg = [t for t in seg_by_page.get(pid, []) if t.strip()]
+            if not seg:
+                continue
+            a = order_agreement(
+                [fn(x) for x in split_lines(texts.get(pid, ""))], [fn(x) for x in seg]
+            )
+            a["page_id"] = pid
+            pages.append(a)
+        conc = sum(p["concordant"] for p in pages)
+        disc = sum(p["discordant"] for p in pages)
+        taus = sorted(p["tau"] for p in pages if p["tau"] is not None)
+        out.append(
+            {
+                "model": f"page:{model}",
+                "against": reader,
+                "pages": len(pages),
+                "model_lines": sum(p["model_lines"] for p in pages),
+                "seg_lines": sum(p["seg_lines"] for p in pages),
+                "matched": sum(p["matched"] for p in pages),
+                "concordant": conc,
+                "discordant": disc,
+                "concordant_share": (conc / (conc + disc)) if (conc + disc) else None,
+                "tau_median": statistics.median(taus) if taus else None,
+                "pages_all_in_order": sum(1 for p in pages if p["discordant"] == 0),
+                "per_page": [
+                    {k: p[k] for k in ("page_id", "matched", "concordant", "discordant", "tau")}
+                    for p in pages
+                ],
+            }
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # The two sets, scored
 # --------------------------------------------------------------------------- #
 
@@ -657,10 +1061,14 @@ def score_philiumm(
     kraken_hyps: Mapping[str, str] | None = None,
     kraken_dump: str = "",
     kraken_name: str = "philiumm-kraken (line readings, joined)",
+    kraken_audit_hyps: Mapping[str, str] | None = None,
+    kraken_audit_dump: str = "",
+    kraken_audit_name: str = "philiumm-kraken (the audit crop)",
     policies: Iterable[str] = tuple(POLICIES),
 ) -> dict:
     """The PHILIUMM block of the score file: every page model's page scores, the kraken
-    model's from its line dump, the aggregates, the statuses, the usage and the diffs."""
+    model's from its line dump (and, as a second row, from a dump of the audit crop),
+    the aggregates, the statuses, the usage and the diffs."""
     pols = list(policies)
     scores: list[PageScore] = []
     for model, rd in model_readings.items():
@@ -671,6 +1079,14 @@ def score_philiumm(
         kraken_texts, covered = kraken_page_texts(kraken_hyps, refs)
         scores.extend(score_texts(refs, kraken_texts, kraken_name, policies=pols))
         kraken_block = {"name": kraken_name, "dump": kraken_dump, "covered": covered}
+    if kraken_audit_hyps is not None:
+        audit_texts, covered = kraken_page_texts(kraken_audit_hyps, refs)
+        scores.extend(score_texts(refs, audit_texts, kraken_audit_name, policies=pols))
+        kraken_block["audit"] = {
+            "name": kraken_audit_name,
+            "dump": kraken_audit_dump,
+            "covered": covered,
+        }
     diffs: list[dict] = []
     if kraken_hyps is not None:
         for model, rd in model_readings.items():
@@ -746,6 +1162,11 @@ def score_pool(
         if len(ok_letters) < len(letters)
         else {"letters": len(letters), "aggregate": {}}
     )
+    order = (
+        pool_order(letters, lines, readers[diff_reader], model_readings, reader=diff_reader)
+        if diff_reader in readers
+        else []
+    )
     diffs: list[dict] = []
     if diff_reader in readers:
         for name, pr in page_readers.items():
@@ -792,6 +1213,7 @@ def score_pool(
         "statuses": {m: status_counts(rd) for m, rd in model_readings.items()},
         "usage": {m: usage_totals(rd) for m, rd in model_readings.items()},
         "diff": diffs,
+        "order": order,
         "letters_scored": [
             {
                 "letter_id": s.letter_id,
@@ -872,6 +1294,23 @@ __all__ = [
     "BOOTSTRAP_RESAMPLES",
     "BOOTSTRAP_SEED",
     "COLUMNS",
+    "EXTRACTIONS",
+    "MATCH_SIMILARITY",
+    "REF_LINES",
+    "SITE_FREE",
+    "SITE_ORDER",
+    "SiteScan",
+    "audit_crop",
+    "best_matches",
+    "kraken_crop",
+    "line_counts",
+    "order_agreement",
+    "order_free_page",
+    "pool_order",
+    "scan_refs",
+    "score_end_to_end",
+    "site_scan_lines",
+    "text_block_lines",
     "GAP_COST",
     "HEADLINE_POLICY",
     "LINE_ID_SEP",
